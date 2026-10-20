@@ -28,7 +28,7 @@ Package installation requires an internet connection and may take a while.
 
 ## Prepare your input
 
-Download your differential-expression file to your computer.
+Download your differential-expression file (from "Raw Data - Log FC & p-values" folder on box) to your computer.
 
 The input must be a tab-separated `.txt` file with these exact columns:
 
@@ -62,6 +62,15 @@ source("run_analysis.R")
 ```
 
 A file-selection window will open. Select your input `.txt` file.
+
+OR
+
+Run pipeline directly with:
+
+```r
+source("GSEA_batch_pipeline.R")
+analysis <- run_gsea_choose()
+```
 
 ## Outputs
 
