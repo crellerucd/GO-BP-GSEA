@@ -1,41 +1,192 @@
-# Run this once when setting up a new computer.
+# ============================================================
+# Human GO Biological Process GSEA pipeline
+#
+# Required input:
+# A tab-separated .txt file containing:
+#   PG.Genes : human gene symbols
+#   logFC    : log fold changes
+#   P.Value  : p-values
+#
+# Outputs are saved beside the selected input file.
+# Rerunning the same file overwrites its previous outputs.
+# ============================================================
 
-cran_packages <- c("dplyr", "ggplot2", "stringr")
+library(dplyr)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(enrichplot)
+library(ggplot2)
+library(stringr)
 
-missing_cran <- cran_packages[
-  !vapply(cran_packages, requireNamespace, logical(1), quietly = TRUE)
-]
 
-if (length(missing_cran) > 0) {
-  install.packages(
-    missing_cran,
-    repos = "https://cloud.r-project.org"
+# ------------------------------------------------------------
+# Run GSEA on one input file
+# ------------------------------------------------------------
+
+run_gsea_pipeline <- function(file) {
+
+  # Read the differential-expression results.
+  ev <- read.delim(file, check.names = FALSE)
+
+  # Check that the required columns are present.
+  required_columns <- c("PG.Genes", "logFC", "P.Value")
+  missing_columns <- setdiff(required_columns, names(ev))
+
+  if (length(missing_columns) > 0) {
+    stop(
+      "Input file is missing required columns: ",
+      paste(missing_columns, collapse = ", ")
+    )
+  }
+
+  # Check that fold changes and p-values are numeric.
+  if (!is.numeric(ev$logFC) || !is.numeric(ev$P.Value)) {
+    stop("The logFC and P.Value columns must contain numeric values.")
+  }
+
+  # Remove rows with missing required values.
+  ev <- ev %>%
+    filter(
+      !is.na(PG.Genes),
+      !is.na(logFC),
+      !is.na(P.Value)
+    )
+
+  if (nrow(ev) == 0) {
+    stop("No rows remain after removing missing values.")
+  }
+
+  # Stop rather than silently changing invalid values.
+  if (any(!is.finite(ev$logFC))) {
+    stop("The logFC column contains infinite or non-finite values.")
+  }
+
+  if (any(!is.finite(ev$P.Value) |
+          ev$P.Value <= 0 |
+          ev$P.Value > 1)) {
+    stop(
+      "P.Value must contain finite values greater than 0 and ",
+      "less than or equal to 1. Check zero or invalid p-values ",
+      "with your supervisor before continuing."
+    )
+  }
+
+  # Calculate signed ranking scores.
+  # For duplicate gene symbols, retain the first row.
+  ev_ranked <- ev %>%
+    mutate(R = -log10(P.Value) * sign(logFC)) %>%
+    group_by(PG.Genes) %>%
+    summarise(
+      logFC   = logFC[1],
+      P.Value = P.Value[1],
+      R       = R[1],
+      .groups = "drop"
+    ) %>%
+    arrange(desc(R))
+
+  # Create the named, ranked vector used by GSEA.
+  geneList <- ev_ranked$R
+  names(geneList) <- ev_ranked$PG.Genes
+
+  # Run human GO Biological Process GSEA.
+  gsea_res <- gseGO(
+    geneList     = geneList,
+    OrgDb        = org.Hs.eg.db,
+    keyType      = "SYMBOL",
+    ont          = "BP",
+    pvalueCutoff = 1,
+    verbose      = FALSE
   )
+
+  # Build output filenames in the input file's folder.
+  output_prefix <- file.path(
+    dirname(file),
+    tools::file_path_sans_ext(basename(file))
+  )
+
+  out_file <- paste0(
+    output_prefix,
+    "_GSEA_GO_BP_results.txt"
+  )
+
+  pdf_file <- paste0(
+    output_prefix,
+    "_GSEA_GO_BP_dotplot_pretty.pdf"
+  )
+
+  # Save the results table before attempting to plot.
+  res_df <- as.data.frame(gsea_res)
+
+  write.table(
+    res_df,
+    file      = out_file,
+    sep       = "\t",
+    quote     = FALSE,
+    row.names = FALSE
+  )
+
+  message("Results table saved to: ", out_file)
+
+  # Skip the plot if no GO terms were returned.
+  if (nrow(res_df) == 0) {
+
+    warning(
+      "No GO terms were returned. The results table was saved, ",
+      "but no dot plot was created."
+    )
+
+  } else {
+
+    p <- dotplot(
+      gsea_res,
+      x            = "NES",
+      color        = "p.adjust",
+      showCategory = 20
+    ) +
+      scale_y_discrete(
+        labels = function(x) str_wrap(x, width = 25)
+      ) +
+      labs(
+        title = paste("NES for GO BP:", basename(file)),
+        x     = "NES",
+        y     = NULL
+      ) +
+      theme_bw() +
+      theme(
+        plot.title = element_text(
+          hjust = 0.5,
+          size = 12
+        ),
+        axis.text.y = element_text(size = 8)
+      )
+
+    ggsave(
+      filename = pdf_file,
+      plot     = p,
+      width    = 7,
+      height   = 9
+    )
+
+    message("Dot plot saved to: ", pdf_file)
+  }
+
+  # Return objects for additional analysis or plotting.
+  invisible(list(
+    ranked_table = ev_ranked,
+    gsea_result  = gsea_res
+  ))
 }
 
-if (!requireNamespace("BiocManager", quietly = TRUE)) {
-  install.packages(
-    "BiocManager",
-    repos = "https://cloud.r-project.org"
-  )
+
+# ------------------------------------------------------------
+# Select an input file using a file-selection window
+# ------------------------------------------------------------
+
+run_gsea_choose <- function() {
+
+  file <- file.choose()
+
+  message("Running GSEA on: ", file)
+
+  run_gsea_pipeline(file)
 }
-
-bioc_packages <- c(
-  "clusterProfiler",
-  "org.Hs.eg.db",
-  "enrichplot"
-)
-
-missing_bioc <- bioc_packages[
-  !vapply(bioc_packages, requireNamespace, logical(1), quietly = TRUE)
-]
-
-if (length(missing_bioc) > 0) {
-  BiocManager::install(
-    missing_bioc,
-    ask = FALSE,
-    update = FALSE
-  )
-}
-
-message("Package setup complete.")
