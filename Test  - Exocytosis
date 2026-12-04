@@ -1,0 +1,64 @@
+# ---- EXOCYTOSIS ADD-ON (run after the main script) ----
+exo_keywords <- "exocytosis|vesicle fusion|SNARE|secretion|vesicle docking|vesicle tethering|exocytic"
+
+exo <- gsea %>%
+  filter(p.adjust < 0.05, NES > 0, grepl(exo_keywords, Description, ignore.case = TRUE))
+print(exo %>% dplyr::select(Description, NES, p.adjust))
+
+exo_dir <- file.path(folder, "exocytosis")
+dir.create(exo_dir, showWarnings = FALSE)
+write_csv(exo, file.path(exo_dir, "exocytosis_pathways.csv"))
+
+exo_genes <- exo %>% pull(core_enrichment) %>% strsplit("/") %>% unlist() %>% unique()
+print(length(exo_genes))
+
+# ---- Exocytosis score table ----
+me <- m %>%
+  mutate(exo      = gene %in% exo_genes,
+         s_exo    = as.integer(exo),
+         score_ex = s_sig + s_fc + s_surf + s_exo) %>%
+  arrange(dplyr::desc(score_ex), dplyr::desc(logFC))
+write_csv(me, file.path(exo_dir, "exocytosis_master_table.csv"))
+
+# ---- 1. GSEA dotplot of exocytosis pathways ----
+if (nrow(exo) > 0) {
+  pe <- exo %>% arrange(NES) %>% mutate(Description = factor(Description, levels = Description))
+  g1 <- ggplot(pe, aes(NES, Description, size = setSize, color = p.adjust)) +
+    geom_point() + scale_color_gradient(low = "red", high = "blue") +
+    theme_classic() + labs(y = NULL, size = "Proteins")
+  ggsave(file.path(exo_dir, "fig_exo_pathways.png"), g1, width = 8, height = 4 + 0.2 * nrow(pe), dpi = 300)
+}
+
+# ---- 2. Volcano: exocytosis proteins highlighted ----
+me <- me %>% mutate(cat_ex = case_when(
+  sig & exo & surface ~ "Sig + exocytosis + surface",
+  sig & exo ~ "Sig + exocytosis",
+  sig ~ "Significant",
+  TRUE ~ "Other"))
+lab_e <- me %>% filter(sig & exo)
+g2 <- ggplot(me, aes(logFC, -log10(adj.P.Val), color = cat_ex)) +
+  geom_point(alpha = 0.7) +
+  geom_text_repel(data = lab_e, aes(label = gene), size = 3, max.overlaps = 25) +
+  scale_color_manual(values = c("Other" = "grey80", "Significant" = "grey50",
+    "Sig + exocytosis" = "darkgreen", "Sig + exocytosis + surface" = "purple")) +
+  theme_classic() + labs(color = NULL)
+ggsave(file.path(exo_dir, "fig_exo_volcano.png"), g2, width = 7, height = 5, dpi = 300)
+
+# ---- 3. Ranked exocytosis candidates (top 15) ----
+te <- me %>% filter(exo) %>% slice_head(n = 15) %>%
+  mutate(gene = factor(gene, levels = rev(gene)))
+g3 <- ggplot(te, aes(logFC, gene, size = -log10(adj.P.Val), color = surface)) +
+  geom_point() + scale_color_manual(values = c("FALSE" = "grey50", "TRUE" = "purple")) +
+  theme_classic() + labs(y = NULL, color = "Surface", size = "-log10 adj p")
+ggsave(file.path(exo_dir, "fig_exo_top_proteins.png"), g3, width = 6, height = 5, dpi = 300)
+
+# ---- 4. Which pathway holds which protein (pathway x protein grid) ----
+if (nrow(exo) > 0) {
+  grid <- exo %>% dplyr::select(Description, core_enrichment) %>%
+    mutate(gene = strsplit(core_enrichment, "/")) %>% tidyr::unnest(gene) %>%
+    filter(gene %in% te$gene) %>% mutate(gene = factor(gene, levels = levels(te$gene)))
+  g4 <- ggplot(grid, aes(gene, Description)) + geom_tile(fill = "steelblue", color = "white") +
+    theme_minimal() + labs(x = NULL, y = NULL) +
+    theme(axis.text.x = element_text(angle = 60, hjust = 1))
+  ggsave(file.path(exo_dir, "fig_exo_pathway_protein_grid.png"), g4, width = 9, height = 5, dpi = 300)
+}
